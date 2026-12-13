@@ -2,4 +2,4 @@ User-agent: *
 Allow: /
 Disallow: /v1/api/
 
-Sitemap: http://saninvestment.kr/sitemap.xml
+Sitemap: https://saninvestment.kr/sitemap.xml

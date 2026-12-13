@@ -41,8 +41,13 @@ file:
 
 server:
   port: 8090
+  # nginx(HTTPS 종료) 뒤에서 X-Forwarded-* 헤더로 원래 scheme/host 인식
+  forward-headers-strategy: native
 
 app:
-  base-url: http://saninvestment.kr
+  base-url: https://saninvestment.kr
   site-name: San Investment(산인베스트먼트)
   site-description: San Investment(산인베스트먼트) - 투자 전문 기업
+  # 검색엔진 소유 확인 코드 (비어 있으면 메타 태그 미출력, 실행 옵션 -Dapp.xxx=코드 로도 지정 가능)
+  google-site-verification: ""
+  naver-site-verification: ""

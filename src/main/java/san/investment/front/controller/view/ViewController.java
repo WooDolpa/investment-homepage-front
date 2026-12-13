@@ -53,7 +53,8 @@ public class ViewController {
         model.addAttribute("portfolioMainList", portfolioMainList);
 
         // SEO
-        model.addAttribute("pageTitle", seoConfig.getSiteName() + " - " + seoConfig.getSiteDescription());
+        // site-description 에 이미 사이트명이 포함되어 있어 그대로 사용 (예: "San Investment(산인베스트먼트) - 투자 전문 기업")
+        model.addAttribute("pageTitle", seoConfig.getSiteDescription());
         model.addAttribute("pageDescription", seoConfig.getSiteDescription());
         model.addAttribute("canonicalUrl", seoConfig.getBaseUrl() + "/main");
 
@@ -155,6 +156,9 @@ public class ViewController {
         model.addAttribute("company", company);
         model.addAttribute("menuList", menuList);
 
+        // SEO: 명함 페이지는 검색 결과에 노출하지 않음 (header.html 에서 robots noindex 출력, canonical 미출력)
+        model.addAttribute("pageTitle", "명함 | " + seoConfig.getSiteName());
+        model.addAttribute("noindex", true);
 
         return "business_card";
     }

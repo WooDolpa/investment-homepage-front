@@ -94,6 +94,21 @@ The application follows a clean layered MVC architecture:
 - `JpaConfig`: Enables JPA auditing
 - `QueryDSLConfig`: Provides `JPAQueryFactory` bean for type-safe queries
 - `WebMvcConfig`: Maps `/uploads/**` URL pattern to file system for serving uploaded files
+- `SeoConfig`: `@ConfigurationProperties(prefix = "app")` — binds `app.base-url`, `app.site-name`, `app.site-description` from `application.yml`
+
+## SEO
+
+- View controllers add SEO attributes to the Model: `pageTitle`, `pageDescription`, `canonicalUrl`, and optionally `ogImage` (portfolio detail, when an image exists)
+- `SeoModelAdvice` (`@ControllerAdvice` for `ViewController`) adds `baseUrl` (= `app.base-url`), `googleSiteVerification`, `naverSiteVerification` to every view model
+- Search engine ownership verification: `app.google-site-verification` / `app.naver-site-verification` (empty by default → meta tag not rendered). Can be set without rebuilding via JVM option, e.g. `-Dapp.naver-site-verification=CODE`
+- Pages excluded from search set `model.addAttribute("noindex", true)` → header renders `<meta name="robots" content="noindex, nofollow">` and omits canonical (used by the business card page)
+- Favicons: `static/favicon.ico` (16/32/48), `static/images/favicon-32x32.png`, `static/apple-touch-icon.png` (180, white background), linked in `fragments/header.html`
+- Use Thymeleaf comments (`<!--/* ... */-->`) in templates so notes don't appear in the page source
+- `fragments/header.html` renders `<title>` and Open Graph meta tags from these attributes, with fallbacks (`'San Investment'`; `baseUrl` for canonical/`og:url`; company logo for `og:image`, prefixed with `baseUrl` when it is a relative `/uploads/...` path so SNS previews get an absolute URL)
+- Production runs behind nginx (HTTPS terminated there); `server.forward-headers-strategy: native` makes redirects such as `/` → `/main` use `https://`
+- `SitemapController` serves `GET /sitemap.xml`: fixed pages (`/main`, `/portfolio`, `/history`) plus every progress/completed portfolio detail page, built from `app.base-url`
+- `static/robots.txt` allows all, disallows `/v1/api/`, and points to the sitemap
+- When adding a new view route, set the SEO attributes in the controller and add the URL to `SitemapController` if it should be indexed
 
 ## View Routes
 
@@ -104,6 +119,13 @@ The application follows a clean layered MVC architecture:
 | `/portfolio` | `ViewController.portfolio()` | `portfolio.html` | `portfolio` |
 | `/history` | `ViewController.history()` | `portfolio_history.html` | `portfolio-history` |
 | `/portfolio/{portfolioNo}` | `ViewController.portfolioDetail()` | `portfolio_detail.html` | `portfolio-detail` |
+| `/business/card/verify?id=` | `ViewController.verifyBusinessCard()` | redirect to `/business/card?id=` if valid, else `/main` | — |
+| `/business/card?id=` | `ViewController.businessCard()` | `business_card.html` | (none) |
+| `/sitemap.xml` | `SitemapController.sitemap()` | XML (`@ResponseBody`) | — |
+
+**Business Card**: `id` is a Base64-encoded company ID. `CompanyService.verifyBusinessCard()` decodes it and checks existence; `findCompanyById()` decodes and loads the company (throws `CustomException(NOT_FOUND_COMPANY)` if invalid). The template shows `company.businessCard1` / `businessCard2` (front/back images).
+
+**Portfolio Detail**: the first page of news (page 1, size 10) is rendered server-side via `portfolioNewsPage` (`PageResponseDto`) and `portfolioNewsList`; later pages and searches go through the news API.
 
 ## API Endpoints
 
@@ -112,16 +134,22 @@ The application follows a clean layered MVC architecture:
 - **Parameters**:
   - `portfolioType`: "P" (progress) or "C" (completed)
   - `searchType`: "portfolioTitle"
-  - `keyword`: Search keyword (can be empty for all results)
-- **Response**: JSON wrapped in `ApiResponseDto`
+  - `keyword`: Search keyword (required parameter, but may be an empty string for all results)
+- **Response**: JSON wrapped in `ApiResponseDto` (list of `PortfolioResDto`)
 
-### Portfolio News Search API
+### Portfolio News Search API (paginated)
 - **Endpoint**: `GET /v1/api/portfolio/news/list`
 - **Parameters**:
-  - `portfolioNo`: Portfolio ID
-  - `searchType`: "newsTitle" or "newsAgency" (empty searches both)
-  - `keyword`: Search keyword
-- **Response**: JSON wrapped in `ApiResponseDto`
+  - `portfolioNo`: Portfolio ID (required)
+  - `searchType`: "newsTitle" or "newsAgency" (optional; empty searches both)
+  - `keyword`: Search keyword (optional)
+  - `page`: 1-based page number (default `1`)
+  - `size`: page size (default `10`)
+- **Response**: `PageResponseDto<PortfolioNewsResDto>` wrapped in `ApiResponseDto`
+
+### PageResponseDto (`dto/common/`)
+- Fields: `list`, `page`, `size`, `totalElements`, `totalPages`, `startPage`, `endPage`, `hasPrev`, `hasNext`, `isFirst`, `isLast`
+- Build with `PageResponseDto.of(list, page, size, totalElements)`: clamps `page` into `1..totalPages` (`totalPages` is at least 1) and computes a 5-page block (`startPage`–`endPage`)
 
 **Response Structure Note**: API responses can be either array `[...]` or object with nested array `{data: [...]}` or `{list: [...]}`. Frontend JavaScript handles both formats.
 
@@ -133,7 +161,7 @@ The application follows a clean layered MVC architecture:
   - `header.html`: HTML head section
   - `footer.html`: Footer content
   - `scripts.html`: Common JavaScript includes
-- Page templates: `main.html`, `portfolio.html`, `portfolio_history.html`, `portfolio_detail.html`
+- Page templates: `main.html`, `portfolio.html`, `portfolio_history.html`, `portfolio_detail.html`, `business_card.html`
 - Fragments are composed using `th:replace`
 
 **Page Identification Pattern**:
@@ -154,6 +182,8 @@ The application follows a clean layered MVC architecture:
 2. **News Search** (portfolio_detail.html)
    - Filter dropdown: all, newsTitle, newsAgency
    - Dynamic table rendering via `renderNewsTable()`
+   - Pagination in `#performance-pagination` (prev / page numbers / next `.pagination-btn` buttons); current and total pages kept in its `data-current-page` / `data-total-pages`; hidden when there are no results
+   - Portfolio ID read from `<body th:data-portfolio-no>`
 
 3. **Card Animation System**
    - Uses IntersectionObserver for scroll-based reveal animations
@@ -181,9 +211,9 @@ The application follows a clean layered MVC architecture:
 
 ## Domain Structure
 
-**Company**: Company info display (logo, main image, address)
+**Company**: Company info display (logo, main image, address, business card images)
 - `CompanyRepository` → `CompanyService` → `CompanyResDto`
-- Uses fixed ID: `ApiConstants.COMPANY_ID = 1`
+- Regular pages use the fixed ID `ApiConstants.COMPANY_ID = 1`; the business card page uses a Base64-encoded ID from the query string
 
 **Menu**: Navigation menu items
 - `MenuRepository` → `MenuService` → `MenuResDto`
