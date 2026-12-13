@@ -27,6 +27,9 @@ This is a Spring Boot 3.5.7 web application serving as the front-end for an inve
 ./gradlew clean build -Pprofile=prod
 ```
 
+> No `src/test` directory — there are no tests. Verify changes by running the app or checking the live site (see Post-deploy checks).
+> Gradle wrapper 9.2.1, Java toolchain 17 (admin uses Gradle 8.14.3, which needs JDK 17 as `JAVA_HOME`).
+
 ### Cleaning Generated Files
 ```bash
 # Removes QueryDSL Q-classes from src/main/generated
@@ -51,7 +54,7 @@ This application depends on a shared common module:
 - **Provides**: Shared entities (Company, Menu, Portfolio, PortfolioMain, PortfolioNews), enums (DataStatus, PortfolioType), exceptions (CustomException, ExceptionCode), and ApiResponseDto
 - **Component Scanning**: Both `san.investment.front` and `san.investment.common` packages
 - **Entity Scanning**: Entities are in `san.investment.common.entity` package
-- **Prerequisite**: `cd ../investment-homepage-common && ./gradlew clean build publishToMavenLocal`
+- **Prerequisite**: `cd ../common && ./gradlew clean build publishToMavenLocal`
 
 ### Layered Architecture
 
@@ -104,6 +107,7 @@ The application follows a clean layered MVC architecture:
 - Pages excluded from search set `model.addAttribute("noindex", true)` → header renders `<meta name="robots" content="noindex, nofollow">` and omits canonical (used by the business card page)
 - Favicons: `static/favicon.ico` (16/32/48), `static/images/favicon-32x32.png`, `static/apple-touch-icon.png` (180, white background), linked in `fragments/header.html`
 - Use Thymeleaf comments (`<!--/* ... */-->`) in templates so notes don't appear in the page source
+- Thymeleaf `th:if` treats an empty string as true — use `th:unless="${#strings.isEmpty(x)}"` for optional config values
 - `fragments/header.html` renders `<title>` and Open Graph meta tags from these attributes, with fallbacks (`'San Investment'`; `baseUrl` for canonical/`og:url`; company logo for `og:image`, prefixed with `baseUrl` when it is a relative `/uploads/...` path so SNS previews get an absolute URL)
 - Production runs behind nginx (HTTPS terminated there); `server.forward-headers-strategy: native` makes redirects such as `/` → `/main` use `https://`
 - `SitemapController` serves `GET /sitemap.xml`: fixed pages (`/main`, `/portfolio`, `/history`) plus every progress/completed portfolio detail page, built from `app.base-url`
@@ -251,11 +255,65 @@ QueryDSL is actively used in custom repository implementations:
 - `FileUtil.convertToWebPath()` converts file system paths to web-accessible URLs
 - Portfolio images use fallback: `/images/default-portfolio.svg` when `portfolioImgUrl` is null
 
+## Production Infrastructure
+
+The front (this app) and admin share one production server.
+
+**Request path**: KT router → Synology NAS (Container Manager) → Ubuntu 22.04 container `WEB-NEW` → nginx 1.18 → Spring apps (front `:8090`, admin `:8080`)
+
+| Item | Value |
+|------|-------|
+| Domains | `saninvestment.kr` (front), `admin.saninvestment.kr` (admin), `www.saninvestment.kr` (301 → `https://saninvestment.kr`, path/query kept) |
+| Router port forwarding | external 80 → NAS `172.30.1.86:8090`, external 443 → NAS `8443` |
+| Container ports | NAS 8090 → container 80, NAS 8443 → container 443 |
+| Container image | `web-new:20261212` (committed from the previous container when adding 443) |
+| Container mounts | `/volume1/docker/san` → `/home/san`, `/volume1/docker/letsencrypt` → `/etc/letsencrypt` |
+| Container start | restart `always`, Cmd `/home/san/shell/startup.sh` (starts both jars with `nohup`, ends with `tail -f /dev/null` to keep the container alive) |
+| nginx config | `/etc/nginx/sites-available/default` (backups in `/home/san/nginx/`) |
+
+**nginx notes**:
+- Port 80 server blocks redirect to HTTPS (added by certbot); `www` redirects straight to `https://saninvestment.kr` in one hop
+- The 443 front block's `server_name` is only `saninvestment.kr`; a separate 443 block handles `www` with `return 301`
+- The admin 443 block has `client_max_body_size 500M;` (matches the app's upload limit)
+- `robots.txt` is served by the app (`static/robots.txt`), not by an nginx `location`
+- After editing: `nginx -t && nginx -s reload`
+
+**TLS certificate** (Let's Encrypt, certbot 1.21 `--nginx` plugin):
+- One certificate covers `saninvestment.kr`, `www.saninvestment.kr`, `admin.saninvestment.kr` (issued 2026-12-12, expires 2027-03-12)
+- Stored in the NAS volume mounted at `/etc/letsencrypt`, so it survives container recreation
+- Auto-renewal: DSM Task Scheduler task `certbot-renew`, daily 03:30, user root:
+  `/usr/local/bin/docker exec WEB-NEW certbot renew --quiet --deploy-hook "nginx -s reload"`
+- Without a TTY, `certbot renew` sleeps a random delay (up to 8 minutes) before running; a second run during that time fails with "Another instance of Certbot is already running"
+- Check: `sudo docker exec WEB-NEW certbot certificates`, `sudo docker exec -it WEB-NEW certbot renew --dry-run`
+
+**Deploying**: build with `./gradlew clean build -Pprofile=prod` (admin needs `JAVA_HOME` set to JDK 17), replace the jar on the server, and restart the app. Both apps need `server.forward-headers-strategy: native` to work behind nginx.
+
+**Post-deploy checks**: `curl -sI http://saninvestment.kr/` (→ https), `curl -sI https://www.saninvestment.kr/x?y=1` (→ 301 non-www, path kept), `curl -s https://saninvestment.kr/main | grep -E 'canonical|og:|verification'`, `curl -s https://saninvestment.kr/sitemap.xml`
+
+**Server shell gotchas**:
+- Synology/container shell: use `tail -n 5` with multiple files; use `grep -R` (not `-r`) so the `sites-enabled` symlink is followed
+- After recreating a container (rename old + `docker commit`), Container Manager may show the old one under the name; delete the old container to refresh it
+
+**Search engines**:
+- Google Search Console: property registered, `https://saninvestment.kr/sitemap.xml` submitted (status was "가져올 수 없음" right after submission on 2026-12-12 although the sitemap returns 200 to Googlebot; URL inspection of `/main` passed)
+- Naver Search Advisor: ownership verified with the `naver-site-verification` meta tag (`app.naver-site-verification` in prod `application.yml`)
+
+## Change History
+
+**2026-12-12 ~ 2026-12-13: HTTPS migration and search engine registration**
+- HTTPS (cert, container 443, router, auto-renewal); admin 403 fix + Secure cookie; front SEO (https URLs, og:image, noindex, favicons, verification tags); nginx www→non-www 301
+
+**Open items** (not done yet):
+- Check the Search Console sitemap status and Naver indexing after 1–2 weeks
+- Optional: Organization JSON-LD with `alternateName` "산인베스트먼트", Korean intro text on the main page, Naver SmartPlace, `noindex` for admin
+- Cleanup once stable: old jar backups (`*.bak-20261212`), nginx backups in `/home/san/nginx/`, the stopped `WEB` container
+- Security check: whether router port 3306 (MariaDB) is exposed externally
+
 ## Important Notes
 
 - This is a **hybrid application**: server-side rendering for initial page load, with AJAX API calls for dynamic content (search)
 - All entities come from the shared `investment-homepage-common` module — they are not in this repository
-- Logs are written to `logs/admin.log` (configured in `logback-spring.xml`)
+- Logs are written to `${HOME_DIR}/logs/front.log`, rolled daily to `.zip` (configured in `logback-spring.xml`)
 - Constructor-based dependency injection via Lombok `@RequiredArgsConstructor`
 
 # 자동 수정대신 제시 방향을 제공하고 내가 요청할때만 수정 진행
